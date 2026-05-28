@@ -1,22 +1,18 @@
 # avsb-agent
 
-`avsb-agent` is a small Go HTTP gateway that exposes the A vs B SDK to
-polyglot services. Languages without a native SDK (or services that
-want a single shared eval surface across many languages) make REST
-calls to the agent instead of embedding the SDK directly. The agent
-ships as one static binary; the production image is built from
-`gcr.io/distroless/static-debian12` and weighs under 15 MB.
+Polyglot HTTP gateway for the [A vs B](https://app.avsb.cloud) feature flag platform.
 
-The agent runs as a sidecar container next to your app or as a
-standalone service behind a load balancer. It keeps the latest
-datafile in memory, polls the upstream datafile URL on a configurable
-interval, evaluates flags against the kinded `EvalContext` defined in
-the SDK spec, and forwards `track` events to the configured analytics
-endpoint. Because there is no per-language SDK for every runtime today,
-the agent fills the gap for shops running Rust, Crystal, Elixir, Erlang,
-COBOL, or any language with an HTTP client.
+`avsb-agent` is a Go-based sidecar that exposes the A vs B evaluation engine over a REST API and SSE stream. Languages without a native SDK — or services that want a single shared eval surface across many runtimes — make HTTP calls to the agent instead of embedding the SDK directly.
 
-## Quickstart
+The agent ships as a single static binary. The production Docker image is built from `gcr.io/distroless/static-debian12` and weighs under 15 MB.
+
+Typical deployment patterns: sidecar container (same pod as the app), shared-pod service, or standalone service behind a load balancer.
+
+---
+
+## Install
+
+### Docker (recommended)
 
 ```bash
 docker run --rm -p 8080:8080 \
@@ -25,33 +21,63 @@ docker run --rm -p 8080:8080 \
   ghcr.io/avsbhq/avsb-agent:latest
 ```
 
-The container exposes port 8080. Pass `AVSB_PORT` to bind a different
-port. With both `AVSB_SDK_KEY` and `AVSB_DATAFILE_URL` set, the agent
-warms its cache on the first poll and starts answering decisions
-within a few hundred milliseconds.
+### Binary
+
+```bash
+# macOS
+curl -Lo avsb-agent https://github.com/avsbhq/avsb-agent/releases/latest/download/avsb-agent-darwin-arm64
+chmod +x avsb-agent && sudo mv avsb-agent /usr/local/bin/
+
+# Linux amd64
+curl -Lo avsb-agent https://github.com/avsbhq/avsb-agent/releases/latest/download/avsb-agent-linux-amd64
+chmod +x avsb-agent && sudo mv avsb-agent /usr/local/bin/
+
+avsb-agent --help
+```
+
+### Build from source
+
+```bash
+cd packages/avsb-agent
+go vet ./...
+go test ./...
+go build -o /tmp/avsb-agent ./cmd/avsb-agent
+
+# Docker
+docker build \
+  --build-arg AVSB_AGENT_VERSION=$(git describe --tags --always) \
+  -t avsbhq/avsb-agent:dev \
+  .
+```
+
+---
 
 ## Configuration
 
-Every knob is an environment variable. The agent refuses to start when
-a required variable is malformed.
+Every knob is an environment variable. The agent refuses to start when a required variable is malformed or missing in production mode.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `AVSB_PORT` | no | `8080` | Listener port. |
-| `AVSB_SDK_KEY` | yes (prod) | empty | Required client header value. Empty disables auth — intended for local dev only. |
-| `AVSB_DATAFILE_URL` | yes | empty | URL polled for the flag datafile. Without it, the agent returns 503 on every endpoint. |
-| `AVSB_POLL_INTERVAL_SECONDS` | no | `30` | Poll interval. Exponential backoff applies on failures. |
+| `AVSB_SDK_KEY` | yes (prod) | empty | Required value for `X-Avsb-Sdk-Key` header. Empty disables auth — local dev only. |
+| `AVSB_DATAFILE_URL` | yes | empty | URL polled for the flag datafile. Without it, every `/v1/*` endpoint returns 503. |
+| `AVSB_POLL_INTERVAL_SECONDS` | no | `30` | Polling interval. Exponential backoff applies on failures. |
 | `AVSB_COLLECT_ENDPOINT` | no | datafile value | Overrides the analytics endpoint declared in the datafile. |
-| `AVSB_TLS_CERT`, `AVSB_TLS_KEY` | no | empty | Both required to terminate TLS in-process. Otherwise terminate TLS upstream. |
+| `AVSB_TLS_CERT` | no | empty | Path to TLS certificate (PEM). Set alongside `AVSB_TLS_KEY` for in-process TLS. |
+| `AVSB_TLS_KEY` | no | empty | Path to TLS private key (PEM). |
 | `AVSB_LOG_LEVEL` | no | `info` | One of `debug`, `info`, `warn`, `error`. |
 
-## Endpoints
+All settings can alternatively be provided in a `config.yaml` file. The agent looks for it at `/etc/avsb/config.yaml` or at the path specified by `AVSB_CONFIG_FILE`. Environment variables take precedence over config file values.
 
-All `/v1/*` endpoints require the `X-Avsb-Sdk-Key` header. The
-`/metrics` and `/healthz` endpoints are unauthenticated to make
-orchestration probes simple.
+---
+
+## REST endpoints
+
+All `/v1/*` endpoints require the `X-Avsb-Sdk-Key` header. The `/metrics` and `/healthz` endpoints are unauthenticated to make orchestration probes simple.
 
 ### `POST /v1/decide`
+
+Evaluate a single flag for a given context. Returns the unified `Flag<T>` envelope (spec §2.2).
 
 ```bash
 curl -X POST http://localhost:8080/v1/decide \
@@ -60,14 +86,45 @@ curl -X POST http://localhost:8080/v1/decide \
   -d '{
     "flagKey": "checkout-v2",
     "defaultValue": false,
-    "context": {"kind": "user", "key": "u_123", "plan": "pro"}
+    "context": { "kind": "user", "key": "u_123", "plan": "pro" }
   }'
 ```
 
-Returns the unified `Flag<T>` envelope from spec §2.2, including
-`source`, `variationKey`, `ruleId`, and structured `reasons`.
+Response:
+
+```json
+{
+  "value": true,
+  "variationKey": "on",
+  "source": "rule",
+  "ruleId": "r_abc",
+  "ruleType": "ab_test",
+  "reasons": ["matched audience: paid-users"],
+  "evaluatedAt": 1717000000000,
+  "durationMicros": 42
+}
+```
+
+Multi-context evaluation:
+
+```bash
+curl -X POST http://localhost:8080/v1/decide \
+  -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "flagKey": "enterprise-dashboard",
+    "defaultValue": false,
+    "context": {
+      "kind": "multi",
+      "user": { "kind": "user", "key": "u_123" },
+      "organization": { "kind": "organization", "key": "org_456", "tier": "enterprise" }
+    }
+  }'
+```
 
 ### `POST /v1/track`
+
+Queue a conversion event for batch forwarding to the analytics endpoint.
 
 ```bash
 curl -X POST http://localhost:8080/v1/track \
@@ -75,85 +132,145 @@ curl -X POST http://localhost:8080/v1/track \
   -H "Content-Type: application/json" \
   -d '{
     "eventKey": "purchase",
-    "payload": {"value": 99.0, "properties": {"sku": "A"}}
+    "context": { "kind": "user", "key": "u_123" },
+    "payload": { "value": 99.0, "properties": { "sku": "PRO_ANNUAL" } }
   }'
 ```
 
-The agent forwards the event to the analytics endpoint asynchronously
-and returns 202 immediately. Forwarding errors are logged but never
-fail the API call.
+Returns `202 Accepted` immediately. Forwarding errors are logged but never fail the API call.
 
-### `POST /v1/override/user`, `POST /v1/override/global`
+### `POST /v1/override/user`
+
+Set a per-user runtime override. Overrides are in-memory and are cleared on restart.
 
 ```bash
 curl -X POST http://localhost:8080/v1/override/user \
   -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"flagKey":"checkout-v2","userId":"u_qa","variationKey":"on"}'
+  -d '{ "flagKey": "checkout-v2", "userId": "u_qa", "variationKey": "on" }'
 ```
 
-Overrides are in-memory and persist for the agent's process lifetime.
-Restart the container to clear them.
+### `POST /v1/override/global`
 
-### `POST /v1/lookup`, `POST /v1/save`
+Set a global override (applies to all contexts):
 
-Sticky-bucket assignments backed by an in-memory map. Drop in a
-durable backend by replacing the lookup/save handlers with a proxy to
-your sticky store.
+```bash
+curl -X POST http://localhost:8080/v1/override/global \
+  -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{ "flagKey": "maintenance-mode", "variationKey": "on" }'
+```
+
+### `POST /v1/lookup`
+
+Look up a sticky bucket assignment for a context key and flag:
+
+```bash
+curl -X POST http://localhost:8080/v1/lookup \
+  -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{ "userId": "u_123", "flagKey": "checkout-v2" }'
+```
+
+Returns `{ "variationId": "var_on", "ruleId": "r1", "ruleType": "ab_test", "assignedAt": 1717000000000 }` or `null`.
+
+### `POST /v1/save`
+
+Persist a sticky bucket assignment:
+
+```bash
+curl -X POST http://localhost:8080/v1/save \
+  -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "u_123",
+    "flagKey": "checkout-v2",
+    "assignment": { "variationId": "var_on", "ruleId": "r1", "ruleType": "ab_test", "assignedAt": 1717000000000 }
+  }'
+```
+
+The built-in store is in-memory. Drop in a durable backend by configuring the agent to proxy `/v1/lookup` and `/v1/save` to your Redis or DynamoDB instance.
 
 ### `GET /v1/config`
 
+Returns agent status including version, datafile version, last poll time, and health:
+
 ```bash
 curl -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" http://localhost:8080/v1/config
-# { "version": "v1.2.3", "sdkVersion": "2", "datafilePolledAt": 1717000000000, "healthy": true }
+```
+
+```json
+{
+  "agentVersion": "v1.2.3",
+  "datafileVersion": "2",
+  "datafilePublishedAt": "2024-01-01T00:00:00Z",
+  "datafilePolledAt": 1717000000000,
+  "healthy": true
+}
 ```
 
 ### `GET /v1/datafile`
 
-Returns the raw cached datafile JSON verbatim so consumers can audit
-what the agent is evaluating against.
+Returns the raw cached datafile JSON. Useful for auditing what the agent is currently evaluating against:
 
-### `SSE /v1/notifications/event-stream`
+```bash
+curl -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" http://localhost:8080/v1/datafile
+```
+
+---
+
+## SSE notifications
+
+Clients can subscribe to real-time datafile update events:
 
 ```bash
 curl -N -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
   http://localhost:8080/v1/notifications/event-stream
 ```
 
-Emits one `data: {"type":"datafile_updated","publishedAt":...}` frame
-each time a fresh datafile is fetched. Heartbeats every 15 seconds
-keep proxies from closing idle streams. Events are best-effort —
-clients should treat them as cache-busting hints, not as a guaranteed
-journal.
+Each update emits:
 
-## Observability
-
-### `/metrics`
-
-```bash
-curl http://localhost:8080/metrics
+```
+data: {"type":"datafile_updated","publishedAt":"2024-01-01T00:00:00Z","sdkKey":"sdk-..."}
 ```
 
-Emits Prometheus text format. The hot counters are:
+Heartbeats every 15 seconds keep proxies from closing idle streams:
 
-- `avsb_decisions_total{flagKey, source}` — incremented per decision
-- `avsb_decide_duration_micros_histogram` — decide latency distribution
-- `avsb_datafile_polls_total{status}` — `status=success|failure`
+```
+: heartbeat
+```
 
-### Logs
+Events are best-effort — clients should treat them as cache-busting hints, not as a guaranteed delivery journal. Always re-fetch the datafile on receiving a `datafile_updated` event.
 
-Logs are pino-style JSON lines on stdout. Each entry contains `time`,
-`level`, `msg`, and any structured fields attached via `With(...)`.
-Pipe to Loki, Stackdriver, or any JSON-aware log shipper without
-transformation.
+---
 
-## Deploy
+## Security
 
-### Sidecar container
+### Authentication
 
-Add the agent as a sidecar in your pod and point your application at
-`http://localhost:8080`. The agent shares the pod network namespace so
-no TLS is required between app and agent.
+Every `/v1/*` request must include `X-Avsb-Sdk-Key: $AVSB_SDK_KEY`. The header is matched in constant time so mismatched keys cannot be inferred from response timing.
+
+| Scenario | Response |
+|---|---|
+| Missing header | `401 {"error":"missing_sdk_key"}` |
+| Wrong key | `401 {"error":"invalid_sdk_key"}` |
+| Empty `AVSB_SDK_KEY` config | All requests allowed (dev mode — log warning at start) |
+
+### TLS
+
+The recommended production deployment terminates TLS at the load balancer (Caddy, Envoy, ALB) and runs the agent over plain HTTP inside the pod or VPC. For in-process TLS, set `AVSB_TLS_CERT` and `AVSB_TLS_KEY` to PEM paths on disk.
+
+### mTLS (optional)
+
+For mutual TLS between the agent and upstream datastores, configure your service mesh (Istio, Linkerd) at the infrastructure layer. The agent itself does not configure client certificates but cooperates with sidecar mTLS proxies transparently.
+
+---
+
+## Deployment patterns
+
+### Sidecar container (Kubernetes)
+
+Add the agent as a sidecar in your pod. The app communicates with it over the loopback interface — no TLS needed between app and agent.
 
 ```yaml
 spec:
@@ -167,53 +284,70 @@ spec:
       image: ghcr.io/avsbhq/avsb-agent:latest
       env:
         - name: AVSB_SDK_KEY
-          valueFrom: { secretKeyRef: { name: avsb, key: sdk-key } }
+          valueFrom:
+            secretKeyRef:
+              name: avsb-secrets
+              key: sdk-key
         - name: AVSB_DATAFILE_URL
           value: https://cdn.avsb.cloud/datafile/prod.json
       ports:
         - containerPort: 8080
       readinessProbe:
-        httpGet: { path: /healthz, port: 8080 }
+        httpGet:
+          path: /healthz
+          port: 8080
+        initialDelaySeconds: 2
+        periodSeconds: 5
+      resources:
+        requests: { cpu: "50m", memory: "32Mi" }
+        limits:   { cpu: "200m", memory: "64Mi" }
 ```
+
+### Shared-pod service (multiple app containers, one agent)
+
+When multiple app containers run in the same pod, they all point to `http://localhost:8080`. The agent evaluates the same in-memory datafile for all of them, keeping flag values consistent within the pod.
 
 ### Standalone service
 
-Front the agent with a load balancer and have multiple app instances
-share it. Use a Horizontal Pod Autoscaler against CPU or
-`avsb_decide_duration_micros_histogram` p99 latency.
+Front the agent with a load balancer and share it across multiple app deployments. Use a Horizontal Pod Autoscaler keyed on `avsb_decide_duration_micros_histogram` p99 latency to scale under flag-heavy workloads.
 
-## Authentication
+---
 
-Every `/v1/*` request must include `X-Avsb-Sdk-Key: $AVSB_SDK_KEY`.
-The header is matched in constant time against the configured key so
-mismatched keys cannot be inferred from response timing. A missing or
-mismatched header returns `401 {"error":"missing_sdk_key"}` or
-`401 {"error":"invalid_sdk_key"}`. The `/metrics` and `/healthz`
-endpoints are intentionally unauthenticated to keep orchestration
-probes simple.
+## Observability
 
-## TLS
-
-In production, the recommended deployment terminates TLS at the load
-balancer (Caddy, Envoy, ALB) and runs the agent over plain HTTP inside
-the pod or VPC. The agent also supports in-process TLS: set
-`AVSB_TLS_CERT` and `AVSB_TLS_KEY` to paths on disk and the agent will
-call `ListenAndServeTLS` instead of `ListenAndServe`. Use this when you
-cannot terminate TLS upstream.
-
-## Build from source
+### Prometheus metrics — `/metrics`
 
 ```bash
-cd packages/avsb-agent
-go vet ./...
-go test ./...
-go build -o /tmp/avsb-agent ./cmd/avsb-agent
-
-docker build \
-  --build-arg AVSB_AGENT_VERSION=$(git describe --tags --always) \
-  -t avsbhq/avsb-agent:dev \
-  .
+curl http://localhost:8080/metrics
 ```
 
-The Docker image is built from `gcr.io/distroless/static-debian12`
-and contains only the static binary; the final image is under 15 MB.
+Key counters and histograms:
+
+| Metric | Type | Description |
+|---|---|---|
+| `avsb_decisions_total` | counter | Per-decision count, labeled by `flag_key` and `source` |
+| `avsb_decide_duration_micros` | histogram | Decide latency distribution |
+| `avsb_datafile_polls_total` | counter | Poll attempts, labeled by `status` (success/failure) |
+| `avsb_events_tracked_total` | counter | Track events queued |
+| `avsb_events_flushed_total` | counter | Track events successfully forwarded |
+
+### Health check — `/healthz`
+
+```bash
+curl http://localhost:8080/healthz
+# 200 OK: {"status":"healthy","datafileAge":12345}
+# 503: {"status":"degraded","reason":"datafile_stale"}
+```
+
+The probe returns `503` when the cached datafile is more than two polling intervals old. Wire this to your orchestrator's liveness probe.
+
+### Logs
+
+Logs are pino-style JSON lines on stdout. Each entry contains `time`, `level`, `msg`, and structured fields. Pipe to Loki, Stackdriver, or any JSON-aware log shipper without transformation:
+
+```json
+{"time":"2024-01-01T00:00:00Z","level":"info","msg":"datafile updated","publishedAt":"2024-01-01T00:00:00Z","flagCount":42}
+{"time":"2024-01-01T00:00:01Z","level":"debug","msg":"decide","flagKey":"checkout-v2","source":"rule","durationMicros":38}
+```
+
+Set `AVSB_LOG_LEVEL=debug` to see per-decision logs. Use `info` in production.
