@@ -18,7 +18,7 @@ type LookupResponse struct {
 	Assignment *evaluator.StickyAssignment `json:"assignment"`
 }
 
-// Lookup returns the handler for POST /v1/lookup — sticky-bucket read.
+// Lookup returns the handler for POST /v1/lookup, a sticky-bucket read.
 func Lookup(st *store.Store, d Deps) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !RequireMethod(w, r, http.MethodPost) {

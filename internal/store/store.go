@@ -1,4 +1,4 @@
-// Package store holds the agent's in-memory state — runtime overrides
+// Package store holds the agent's in-memory state: runtime overrides
 // and sticky assignments. Lives in the process; intentionally not
 // persisted because the gateway is a stateless sidecar.
 package store

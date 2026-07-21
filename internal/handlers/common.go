@@ -18,7 +18,7 @@ type Deps struct {
 }
 
 // WriteJSON emits a JSON body with the supplied status code. Encoding
-// errors are logged and produce an empty body — never a panic.
+// errors are logged and produce an empty body, never a panic.
 func WriteJSON(w http.ResponseWriter, status int, body interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

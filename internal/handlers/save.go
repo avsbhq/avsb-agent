@@ -14,7 +14,7 @@ type SaveRequest struct {
 	Assignment *evaluator.StickyAssignment  `json:"assignment"`
 }
 
-// Save returns the handler for POST /v1/save — sticky-bucket write.
+// Save returns the handler for POST /v1/save, a sticky-bucket write.
 func Save(st *store.Store, d Deps) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !RequireMethod(w, r, http.MethodPost) {

@@ -1,6 +1,6 @@
 // Package notifications fans out datafile-update events to SSE
 // subscribers. Lives in-process; subscribers are gone when the process
-// dies (intentional — the gateway is a stateless sidecar).
+// dies (intentional: the gateway is a stateless sidecar).
 package notifications
 
 import "sync"
@@ -40,7 +40,7 @@ func (h *Hub) Subscribe() (<-chan Event, func()) {
 	}
 }
 
-// Publish fans an event to every subscriber. Non-blocking — a full
+// Publish fans an event to every subscriber. Non-blocking: a full
 // channel drops the event for that subscriber.
 func (h *Hub) Publish(e Event) {
 	h.mu.RLock()

@@ -2,7 +2,7 @@
 
 Polyglot HTTP gateway for the [A vs B](https://app.avsb.cloud) feature flag platform.
 
-`avsb-agent` is a Go-based sidecar that exposes the A vs B evaluation engine over a REST API and SSE stream. Languages without a native SDK — or services that want a single shared eval surface across many runtimes — make HTTP calls to the agent instead of embedding the SDK directly.
+`avsb-agent` is a Go-based sidecar that exposes the A vs B evaluation engine over a REST API and SSE stream. Languages without a native SDK, or services that want a single shared eval surface across many runtimes, make HTTP calls to the agent instead of embedding the SDK directly.
 
 The agent ships as a single static binary. The production Docker image is built from `gcr.io/distroless/static-debian12` and weighs under 15 MB.
 
@@ -59,7 +59,7 @@ Every knob is an environment variable. The agent refuses to start when a require
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `AVSB_PORT` | no | `8080` | Listener port. |
-| `AVSB_SDK_KEY` | yes (prod) | empty | Required value for `X-Avsb-Sdk-Key` header. Empty disables auth — local dev only. |
+| `AVSB_SDK_KEY` | yes (prod) | empty | Required value for `X-Avsb-Sdk-Key` header. Empty disables auth (local dev only). |
 | `AVSB_DATAFILE_URL` | yes | empty | URL polled for the flag datafile. Without it, every `/v1/*` endpoint returns 503. |
 | `AVSB_POLL_INTERVAL_SECONDS` | no | `30` | Polling interval. Exponential backoff applies on failures. |
 | `AVSB_COLLECT_ENDPOINT` | no | datafile value | Overrides the analytics endpoint declared in the datafile. |
@@ -240,7 +240,7 @@ Heartbeats every 15 seconds keep proxies from closing idle streams:
 : heartbeat
 ```
 
-Events are best-effort — clients should treat them as cache-busting hints, not as a guaranteed delivery journal. Always re-fetch the datafile on receiving a `datafile_updated` event.
+Events are best-effort: clients should treat them as cache-busting hints, not as a guaranteed delivery journal. Always re-fetch the datafile on receiving a `datafile_updated` event.
 
 ---
 
@@ -254,7 +254,7 @@ Every `/v1/*` request must include `X-Avsb-Sdk-Key: $AVSB_SDK_KEY`. The header i
 |---|---|
 | Missing header | `401 {"error":"missing_sdk_key"}` |
 | Wrong key | `401 {"error":"invalid_sdk_key"}` |
-| Empty `AVSB_SDK_KEY` config | All requests allowed (dev mode — log warning at start) |
+| Empty `AVSB_SDK_KEY` config | All requests allowed (dev mode; log warning at start) |
 
 ### TLS
 
@@ -270,7 +270,7 @@ For mutual TLS between the agent and upstream datastores, configure your service
 
 ### Sidecar container (Kubernetes)
 
-Add the agent as a sidecar in your pod. The app communicates with it over the loopback interface — no TLS needed between app and agent.
+Add the agent as a sidecar in your pod. The app communicates with it over the loopback interface, so no TLS is needed between app and agent.
 
 ```yaml
 spec:
@@ -315,7 +315,7 @@ Front the agent with a load balancer and share it across multiple app deployment
 
 ## Observability
 
-### Prometheus metrics — `/metrics`
+### Prometheus metrics: `/metrics`
 
 ```bash
 curl http://localhost:8080/metrics
@@ -331,7 +331,7 @@ Key counters and histograms:
 | `avsb_events_tracked_total` | counter | Track events queued |
 | `avsb_events_flushed_total` | counter | Track events successfully forwarded |
 
-### Health check — `/healthz`
+### Health check: `/healthz`
 
 ```bash
 curl http://localhost:8080/healthz

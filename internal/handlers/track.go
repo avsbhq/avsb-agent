@@ -28,7 +28,7 @@ type HTTPClient interface {
 //
 // The forward is fire-and-forget: the request returns 200 as soon as
 // the payload is validated. Forwarding errors are logged but do not
-// fail the API call — analytics should never block the host app.
+// fail the API call: analytics should never block the host app.
 //
 // configuredEndpoint, when non-empty, overrides the datafile's
 // collectEndpoint.
