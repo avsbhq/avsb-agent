@@ -166,14 +166,21 @@ func Evaluate(
 			if len(rule.Variations) == 0 {
 				continue
 			}
+			// A targeted delivery rule below 100 percent is a ROLLOUT: serve
+			// the variation to that share of the audience and let everyone
+			// else fall through to the next rule, exactly as an ab_test
+			// rule's allocation does (N1-1).
+			if excludedByAllocation(rule, hashValue, flagKey) {
+				addReason("rule %q excluded by traffic allocation", rule.ID)
+				continue
+			}
 			target := variationByID(flag, rule.Variations[0].VariationID)
 			addReason("rule %q matched (targeted_delivery)", rule.ID)
 			rt := "targeted_delivery"
 			return out(buildFlagFromVariation(target, defaultValue, "rule", &rule.ID, &rt))
 
 		case "ab_test":
-			allocHash := MurmurHash3(hashValue+flagKey+"__"+rule.ID, 0) % 10000
-			if rule.TrafficAllocation != nil && float64(allocHash) >= *rule.TrafficAllocation*10000 {
+			if excludedByAllocation(rule, hashValue, flagKey) {
 				addReason("rule %q excluded by traffic allocation", rule.ID)
 				continue
 			}

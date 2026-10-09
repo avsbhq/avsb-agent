@@ -17,9 +17,11 @@ Typical deployment patterns: sidecar container (same pod as the app), shared-pod
 ```bash
 docker run --rm -p 8080:8080 \
   -e AVSB_SDK_KEY=$AVSB_SDK_KEY \
-  -e AVSB_DATAFILE_URL=https://cdn.avsb.cloud/datafile/prod.json \
+  -e AVSB_DATAFILE_URL=https://cdn.avsb.cloud/$AVSB_SDK_KEY/datafile.json \
   ghcr.io/avsbhq/avsb-agent:latest
 ```
+
+The datafile URL is always `https://cdn.avsb.cloud/<SDK key>/datafile.json`, with the SDK key of the environment you want (Environments, in the project sidebar of the dashboard). Check it before you start the agent: `curl -i https://cdn.avsb.cloud/$AVSB_SDK_KEY/datafile.json` should answer `200`.
 
 ### Binary
 
@@ -54,20 +56,18 @@ docker build \
 
 ## Configuration
 
-Every knob is an environment variable. The agent refuses to start when a required variable is malformed or missing in production mode.
+Every setting is an environment variable. The agent refuses to start when one is malformed: a port outside 1 to 65535, an unknown log level, a polling interval that is not a positive whole number, or only one half of the TLS pair.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `AVSB_PORT` | no | `8080` | Listener port. |
 | `AVSB_SDK_KEY` | yes (prod) | empty | Required value for `X-Avsb-Sdk-Key` header. Empty disables auth (local dev only). |
-| `AVSB_DATAFILE_URL` | yes | empty | URL polled for the flag datafile. Without it, every `/v1/*` endpoint returns 503. |
+| `AVSB_DATAFILE_URL` | yes | empty | URL polled for the flag datafile: `https://cdn.avsb.cloud/<SDK key>/datafile.json`. Without it, every `/v1/*` endpoint returns 503. |
 | `AVSB_POLL_INTERVAL_SECONDS` | no | `30` | Polling interval. Exponential backoff applies on failures. |
 | `AVSB_COLLECT_ENDPOINT` | no | datafile value | Overrides the analytics endpoint declared in the datafile. |
 | `AVSB_TLS_CERT` | no | empty | Path to TLS certificate (PEM). Set alongside `AVSB_TLS_KEY` for in-process TLS. |
 | `AVSB_TLS_KEY` | no | empty | Path to TLS private key (PEM). |
 | `AVSB_LOG_LEVEL` | no | `info` | One of `debug`, `info`, `warn`, `error`. |
-
-All settings can alternatively be provided in a `config.yaml` file. The agent looks for it at `/etc/avsb/config.yaml` or at the path specified by `AVSB_CONFIG_FILE`. Environment variables take precedence over config file values.
 
 ---
 
@@ -84,7 +84,7 @@ curl -X POST http://localhost:8080/v1/decide \
   -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "flagKey": "checkout-v2",
+    "flagKey": "checkout_v2",
     "defaultValue": false,
     "context": { "kind": "user", "key": "u_123", "plan": "pro" }
   }'
@@ -112,7 +112,7 @@ curl -X POST http://localhost:8080/v1/decide \
   -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "flagKey": "enterprise-dashboard",
+    "flagKey": "enterprise_dashboard",
     "defaultValue": false,
     "context": {
       "kind": "multi",
@@ -147,7 +147,7 @@ Set a per-user runtime override. Overrides are in-memory and are cleared on rest
 curl -X POST http://localhost:8080/v1/override/user \
   -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
   -H "Content-Type: application/json" \
-  -d '{ "flagKey": "checkout-v2", "userId": "u_qa", "variationKey": "on" }'
+  -d '{ "flagKey": "checkout_v2", "userId": "u_qa", "variationKey": "on" }'
 ```
 
 ### `POST /v1/override/global`
@@ -158,7 +158,7 @@ Set a global override (applies to all contexts):
 curl -X POST http://localhost:8080/v1/override/global \
   -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
   -H "Content-Type: application/json" \
-  -d '{ "flagKey": "maintenance-mode", "variationKey": "on" }'
+  -d '{ "flagKey": "maintenance_mode", "variationKey": "on" }'
 ```
 
 ### `POST /v1/lookup`
@@ -169,7 +169,7 @@ Look up a sticky bucket assignment for a context key and flag:
 curl -X POST http://localhost:8080/v1/lookup \
   -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
   -H "Content-Type: application/json" \
-  -d '{ "userId": "u_123", "flagKey": "checkout-v2" }'
+  -d '{ "userId": "u_123", "flagKey": "checkout_v2" }'
 ```
 
 Returns `{ "variationId": "var_on", "ruleId": "r1", "ruleType": "ab_test", "assignedAt": 1717000000000 }` or `null`.
@@ -184,7 +184,7 @@ curl -X POST http://localhost:8080/v1/save \
   -H "Content-Type: application/json" \
   -d '{
     "userId": "u_123",
-    "flagKey": "checkout-v2",
+    "flagKey": "checkout_v2",
     "assignment": { "variationId": "var_on", "ruleId": "r1", "ruleType": "ab_test", "assignedAt": 1717000000000 }
   }'
 ```
@@ -231,7 +231,7 @@ curl -N -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
 Each update emits:
 
 ```
-data: {"type":"datafile_updated","publishedAt":"2024-01-01T00:00:00Z","sdkKey":"sdk-..."}
+data: {"type":"datafile_updated","publishedAt":"2024-01-01T00:00:00Z","sdkKey":"sdk_production_..."}
 ```
 
 Heartbeats every 15 seconds keep proxies from closing idle streams:
@@ -289,7 +289,8 @@ spec:
               name: avsb-secrets
               key: sdk-key
         - name: AVSB_DATAFILE_URL
-          value: https://cdn.avsb.cloud/datafile/prod.json
+          # $(AVSB_SDK_KEY) is expanded by Kubernetes from the variable above.
+          value: https://cdn.avsb.cloud/$(AVSB_SDK_KEY)/datafile.json
       ports:
         - containerPort: 8080
       readinessProbe:
@@ -347,7 +348,7 @@ Logs are pino-style JSON lines on stdout. Each entry contains `time`, `level`, `
 
 ```json
 {"time":"2024-01-01T00:00:00Z","level":"info","msg":"datafile updated","publishedAt":"2024-01-01T00:00:00Z","flagCount":42}
-{"time":"2024-01-01T00:00:01Z","level":"debug","msg":"decide","flagKey":"checkout-v2","source":"rule","durationMicros":38}
+{"time":"2024-01-01T00:00:01Z","level":"debug","msg":"decide","flagKey":"checkout_v2","source":"rule","durationMicros":38}
 ```
 
 Set `AVSB_LOG_LEVEL=debug` to see per-decision logs. Use `info` in production.
