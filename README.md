@@ -105,6 +105,8 @@ Response:
 }
 ```
 
+The agent answers the same value, source and rule id as every A vs B SDK for the same datafile and context. Its test suite replays the shared conformance corpus (`internal/evaluator/testdata`, refreshed with `npm run vendor` in `packages/avsb-conformance`) to keep it that way. That covers commerce audience conditions (cart value, viewed products, purchase history), the `is` / `is_not` / `does_not_contain` / `does_not_exist` operator spellings, holdouts, and bandit rules. The agent holds no trained bandit models, so a bandit rule serves the same deterministic cold-start action an SDK serves without a model store.
+
 Multi-context evaluation:
 
 ```bash

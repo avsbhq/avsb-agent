@@ -11,21 +11,25 @@ import "encoding/json"
 
 // Datafile is the §2.15 v2 (and accepted v1) flag datafile.
 type Datafile struct {
-	Version          int                  `json:"version"`
-	ProjectType      string               `json:"projectType"`
-	SDKKey           string               `json:"sdkKey"`
-	EnvironmentKey   string               `json:"environmentKey"`
-	PublishedAt      string               `json:"publishedAt"`
-	CollectEndpoint  string               `json:"collectEndpoint"`
-	HeartbeatEndpt   string               `json:"heartbeatEndpoint,omitempty"`
-	Flags            []FlagEntry          `json:"flags"`
-	Audiences        []Audience           `json:"audiences"`
-	Holdouts         []Holdout            `json:"holdouts,omitempty"`
-	Bandits          []Bandit             `json:"bandits,omitempty"`
-	BigSegments      []BigSegmentRef      `json:"bigSegments,omitempty"`
-	ContextKinds     []string             `json:"contextKinds,omitempty"`
-	ExposureSampling *float64             `json:"exposureSampling,omitempty"`
-	RegAttributes    json.RawMessage      `json:"registeredAttributes,omitempty"`
+	Version          int             `json:"version"`
+	ProjectType      string          `json:"projectType"`
+	SDKKey           string          `json:"sdkKey"`
+	EnvironmentKey   string          `json:"environmentKey"`
+	PublishedAt      string          `json:"publishedAt"`
+	CollectEndpoint  string          `json:"collectEndpoint"`
+	HeartbeatEndpt   string          `json:"heartbeatEndpoint,omitempty"`
+	Flags            []FlagEntry     `json:"flags"`
+	Audiences        []Audience      `json:"audiences"`
+	Holdouts         []Holdout       `json:"holdouts,omitempty"`
+	Bandits          []Bandit        `json:"bandits,omitempty"`
+	BigSegments      []BigSegmentRef `json:"bigSegments,omitempty"`
+	ContextKinds     []string        `json:"contextKinds,omitempty"`
+	ExposureSampling *float64        `json:"exposureSampling,omitempty"`
+	RegAttributes    json.RawMessage `json:"registeredAttributes,omitempty"`
+	// CurrencyExponent is the project's money exponent (2 for USD and EUR, 0
+	// for JPY). Commerce audience conditions carry money in minor units and
+	// convert with it. Absent means 2.
+	CurrencyExponent *int `json:"currencyExponent,omitempty"`
 }
 
 // FlagEntry is one flag entry in the datafile.
@@ -55,15 +59,18 @@ type Override struct {
 
 // Rule covers targeted_delivery, ab_test, holdout, bandit per §2.7.
 type Rule struct {
-	ID                string            `json:"id"`
-	Type              string            `json:"type"`
-	Enabled           bool              `json:"enabled"`
-	AudienceIDs       []string          `json:"audienceIds"`
-	HashAttribute     string            `json:"hashAttribute"`
-	HoldoutID         string            `json:"holdoutId,omitempty"`
-	TrafficAllocation *float64          `json:"trafficAllocation"`
-	Variations        []RuleVariation   `json:"variations"`
-	Bandit            *BanditConfig     `json:"bandit,omitempty"`
+	ID                string          `json:"id"`
+	Type              string          `json:"type"`
+	Enabled           bool            `json:"enabled"`
+	AudienceIDs       []string        `json:"audienceIds"`
+	HashAttribute     string          `json:"hashAttribute"`
+	HoldoutID         string          `json:"holdoutId,omitempty"`
+	TrafficAllocation *float64        `json:"trafficAllocation"`
+	Variations        []RuleVariation `json:"variations"`
+	Bandit            *BanditConfig   `json:"bandit,omitempty"`
+	// BanditID joins a bandit-typed rule to Datafile.Bandits. A shared bandit
+	// wins over an inline Bandit, and the shared entry's Key names it.
+	BanditID string `json:"banditId,omitempty"`
 }
 
 // RuleVariation is the per-rule split of traffic to variations.
@@ -97,6 +104,11 @@ type Condition struct {
 	Operator    string          `json:"operator"`
 	Value       json.RawMessage `json:"value"`
 	ContextKind string          `json:"contextKind,omitempty"`
+	// Match is "sku" or "category" on a PRODUCTS_VIEWED condition.
+	Match string `json:"match,omitempty"`
+	// DatasetSlug marks a PRODUCTS_VIEWED condition backed by a dataset,
+	// which only the browser can resolve; it evaluates false here.
+	DatasetSlug string `json:"datasetSlug,omitempty"`
 }
 
 // Holdout is §2.8: a cohort held back from all participating flags.
@@ -118,9 +130,9 @@ type Bandit struct {
 
 // BanditConfig describes an adaptive-allocation algorithm.
 type BanditConfig struct {
-	Algorithm       string        `json:"algorithm"`
-	ExplorationRate *float64      `json:"explorationRate,omitempty"`
-	RewardMetric    string        `json:"rewardMetric"`
+	Algorithm       string         `json:"algorithm"`
+	ExplorationRate *float64       `json:"explorationRate,omitempty"`
+	RewardMetric    string         `json:"rewardMetric"`
 	Actions         []BanditAction `json:"actions"`
 }
 
@@ -175,13 +187,13 @@ type TrackPayload struct {
 // ExposureEvent is the analytics event emitted when a user is bucketed
 // into an ab_test variation. Mirrors the TS ExposureEvent shape.
 type ExposureEvent struct {
-	VisitorID     string                 `json:"visitorId"`
-	ExperimentID  string                 `json:"experimentId"`
-	VariationID   string                 `json:"variationId"`
-	EventName     string                 `json:"eventName"`
-	Revenue       *float64               `json:"revenue"`
-	Timestamp     int64                  `json:"timestamp"`
-	PageURL       string                 `json:"pageUrl"`
-	Properties    map[string]interface{} `json:"properties,omitempty"`
-	Attributes    map[string]string      `json:"attributes,omitempty"`
+	VisitorID    string                 `json:"visitorId"`
+	ExperimentID string                 `json:"experimentId"`
+	VariationID  string                 `json:"variationId"`
+	EventName    string                 `json:"eventName"`
+	Revenue      *float64               `json:"revenue"`
+	Timestamp    int64                  `json:"timestamp"`
+	PageURL      string                 `json:"pageUrl"`
+	Properties   map[string]interface{} `json:"properties,omitempty"`
+	Attributes   map[string]string      `json:"attributes,omitempty"`
 }

@@ -29,14 +29,14 @@ type EvaluateOptions struct {
 // Mirrors the TS evaluator at packages/avsb-core/src/evaluate.ts.
 //
 // The decision pipeline:
-//   1. flag exists?               → not_found
-//   2. flag enabled?              → disabled (serve default variation)
-//   3. runtime user override?     → runtimeOverride
-//   4. runtime global override?   → runtimeOverride
-//   5. datafile-declared override → datafileOverride
-//   6. holdout participation?     → holdout
-//   7. rule iteration             → targeted_delivery | ab_test
-//   8. fallback default variation → default
+//  1. flag exists?               → not_found
+//  2. flag enabled?              → disabled (serve default variation)
+//  3. runtime user override?     → runtimeOverride
+//  4. runtime global override?   → runtimeOverride
+//  5. datafile-declared override → datafileOverride
+//  6. holdout participation?     → holdout
+//  7. rule iteration             → targeted_delivery | ab_test (rule) | bandit
+//  8. fallback default variation → default
 func Evaluate(
 	flagKey string,
 	defaultValue json.RawMessage,
@@ -63,7 +63,12 @@ func Evaluate(
 		f.EvaluatedAt = time.Now().UnixMilli()
 		f.DurationMicros = time.Since(start).Microseconds()
 		f.Exists = f.Source != "not_found"
-		f.IsEnabled = f.Source == "rule" && isTruthy(f.Value)
+		// The six "a real decision was made" sources, as @avsbhq/core's
+		// createFlag counts them. This used to be "rule" only, so a holdout,
+		// a bandit or an override answered isEnabled=false through the
+		// agent and true through every SDK.
+		_, decided := decidedSources[f.Source]
+		f.IsEnabled = decided && isTruthy(f.Value)
 		if len(f.Value) == 0 {
 			f.Value = defaultValue
 		}
@@ -121,7 +126,12 @@ func Evaluate(
 	if len(df.Holdouts) > 0 {
 		if held, ho := isHeldOut(df, flag, ctx); held {
 			addReason("flag %q held out by holdout %q", flagKey, ho.Key)
+			// A holdout that names no variation for this flag serves the
+			// flag's own default variation, never the caller's default.
 			variationID := ho.DefaultVariationByFlag[flag.ID]
+			if variationID == "" {
+				variationID = flag.DefaultVariationID
+			}
 			v := variationByID(flag, variationID)
 			holdoutType := "holdout"
 			return out(buildFlagFromVariation(v, defaultValue, "holdout", &ho.ID, &holdoutType))
@@ -132,6 +142,7 @@ func Evaluate(
 	for i := range df.Audiences {
 		audienceMap[df.Audiences[i].ID] = &df.Audiences[i]
 	}
+	audienceOpts := AudienceOptions{CurrencyExponent: df.CurrencyExponent}
 
 	// 6. EVALUATE RULES.
 	for ri := range flag.Rules {
@@ -150,7 +161,7 @@ func Evaluate(
 		if len(rule.AudienceIDs) > 0 {
 			matched := false
 			for _, aID := range rule.AudienceIDs {
-				if a, ok := audienceMap[aID]; ok && EvaluateAudience(a, ctx) {
+				if a, ok := audienceMap[aID]; ok && EvaluateAudience(a, ctx, audienceOpts) {
 					matched = true
 					break
 				}
@@ -187,7 +198,7 @@ func Evaluate(
 			h := MurmurHash3(hashValue+flagKey, 0) % 10000
 			cumulative := 0.0
 			for _, rv := range rule.Variations {
-				cumulative += rv.Percentage * 10000
+				cumulative = addSplit(cumulative, rv.Percentage)
 				if float64(h) < cumulative {
 					expVar := variationByID(flag, rv.VariationID)
 					if opts.OnExposure != nil && expVar != nil {
@@ -208,6 +219,47 @@ func Evaluate(
 					return out(buildFlagFromVariation(expVar, defaultValue, "rule", &rule.ID, &rt))
 				}
 			}
+			continue
+
+		case "bandit":
+			// Every exit names itself in the reasons: a bandit rule must
+			// never vanish from the decision trail.
+			bandit := resolveRuleBandit(rule, df)
+			if bandit == nil {
+				addReason("rule %q skipped (bandit rule resolves to no bandit config)", rule.ID)
+				continue
+			}
+			action, err := selectBanditAction(bandit.Key, bandit.Config, ctx)
+			if err != nil {
+				addReason("rule %q skipped (bandit %q could not select an action: %s)", rule.ID, bandit.Key, err.Error())
+				continue
+			}
+			banditVar := variationByID(flag, action.VariationID)
+			if banditVar == nil {
+				addReason("rule %q skipped (bandit %q action %q targets unknown variation %q)", rule.ID, bandit.Key, action.ID, action.VariationID)
+				continue
+			}
+			if opts.OnExposure != nil {
+				opts.OnExposure(ExposureEvent{
+					VisitorID:    hashValue,
+					ExperimentID: rule.ID,
+					VariationID:  action.VariationID,
+					EventName:    "flag_exposure",
+					Timestamp:    time.Now().UnixMilli(),
+					Properties: map[string]interface{}{
+						"flagKey":   flagKey,
+						"flagId":    flag.ID,
+						"banditKey": bandit.Key,
+						"actionId":  action.ID,
+					},
+				})
+			}
+			addReason("rule %q matched (bandit %q), served action %q into variation %q", rule.ID, bandit.Key, action.ID, banditVar.Key)
+			rt := "bandit"
+			return out(buildFlagFromVariation(banditVar, defaultValue, "bandit", &rule.ID, &rt))
+
+		default:
+			addReason("rule %q skipped (unsupported rule type %q)", rule.ID, rule.Type)
 			continue
 		}
 	}
@@ -292,9 +344,28 @@ func isTruthy(raw json.RawMessage) bool {
 	return true
 }
 
+// decidedSources are the sources that count as "a real decision was made"
+// for isEnabled, the same six @avsbhq/core locks in its semantics fixtures.
+var decidedSources = map[string]struct{}{
+	"rule":             {},
+	"holdout":          {},
+	"bandit":           {},
+	"runtimeOverride":  {},
+	"datafileOverride": {},
+	"sticky":           {},
+}
+
 // isHeldOut returns true when the supplied context falls into a holdout
-// that covers this flag. The "covers" check uses the flag's id and key
-// since either may appear in FlagIDs depending on datafile generator.
+// that covers this flag, mirroring evaluateHoldout in
+// packages/avsb-core/src/holdouts.ts.
+//
+// Bucketing is murmurhash3(holdout.key + ":" + bucketingKey) % 10000, the
+// reference's input, so a visitor held out by an SDK is held out through the
+// agent too. The agent used to hash hashValue + "__holdout__" + holdout id,
+// which put a different cohort in the holdout. A holdout with an allocation
+// of zero or less is switched off. The flag is matched on id, as the
+// reference does; the key is still accepted because older agent datafiles
+// listed keys, and a flag id never equals another flag's key.
 func isHeldOut(df *Datafile, flag *FlagEntry, ctx EvalContext) (bool, *Holdout) {
 	for i := range df.Holdouts {
 		ho := &df.Holdouts[i]
@@ -305,18 +376,30 @@ func isHeldOut(df *Datafile, flag *FlagEntry, ctx EvalContext) (bool, *Holdout) 
 				break
 			}
 		}
-		if !participates {
+		if !participates || ho.TrafficAllocation <= 0 {
 			continue
 		}
 		hashAttr := ho.HashAttribute
 		if hashAttr == "" {
 			hashAttr = "user.key"
 		}
-		hashValue := LegacyAttribute(ctx, hashAttr)
-		bucket := float64(MurmurHash3(hashValue+"__holdout__"+ho.ID, 0) % 10000)
+		bucketKey := LegacyAttribute(ctx, hashAttr)
+		bucket := float64(MurmurHash3(ho.Key+":"+bucketKey, 0) % 10000)
 		if bucket < ho.TrafficAllocation*10000 {
 			return true, ho
 		}
 	}
 	return false, nil
+}
+
+// addSplit adds one variation's share to the running ab_test boundary.
+//
+// The explicit float64 conversion forces the product to round before the add.
+// Without it the Go compiler may fuse the multiply and add into one FMA
+// instruction (it does on arm64), which skips that rounding and lands on a
+// boundary JavaScript never computes: 3 + 0.7988*10000 is 7991 in JS and
+// 7990.999999999999 fused. A boundary a hair above an integer instead of on it
+// would put that bucket in a different variation than every SDK does.
+func addSplit(cumulative, percentage float64) float64 {
+	return cumulative + float64(percentage*10000)
 }

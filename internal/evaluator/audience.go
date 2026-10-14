@@ -7,23 +7,31 @@ import (
 	"strings"
 )
 
+// AudienceOptions carries the datafile-level facts an audience needs.
+type AudienceOptions struct {
+	// CurrencyExponent is the project's money exponent, from the datafile.
+	// Commerce money conditions carry minor units and convert with it. nil
+	// means the default of 2.
+	CurrencyExponent *int
+}
+
 // EvaluateAudience returns true when the supplied context satisfies the
 // audience condition tree. Mirrors the TS audience evaluator semantics
 // including the "empty audience matches everyone" rule.
-func EvaluateAudience(a *Audience, ctx EvalContext) bool {
+func EvaluateAudience(a *Audience, ctx EvalContext, opts AudienceOptions) bool {
 	if a == nil {
 		return true
 	}
-	return evaluateGroup(&a.Rules, ctx)
+	return evaluateGroup(&a.Rules, ctx, opts)
 }
 
-func evaluateGroup(g *ConditionGroup, ctx EvalContext) bool {
+func evaluateGroup(g *ConditionGroup, ctx EvalContext, opts AudienceOptions) bool {
 	if g == nil || len(g.Conditions) == 0 {
 		return true
 	}
 	if g.Logic == "AND" {
 		for _, child := range g.Conditions {
-			if !evaluateChild(child, ctx) {
+			if !evaluateChild(child, ctx, opts) {
 				return false
 			}
 		}
@@ -31,26 +39,26 @@ func evaluateGroup(g *ConditionGroup, ctx EvalContext) bool {
 	}
 	// OR (and default).
 	for _, child := range g.Conditions {
-		if evaluateChild(child, ctx) {
+		if evaluateChild(child, ctx, opts) {
 			return true
 		}
 	}
 	return false
 }
 
-func evaluateChild(raw json.RawMessage, ctx EvalContext) bool {
+func evaluateChild(raw json.RawMessage, ctx EvalContext, opts AudienceOptions) bool {
 	if isConditionGroup(raw) {
 		var g ConditionGroup
 		if err := json.Unmarshal(raw, &g); err != nil {
 			return false
 		}
-		return evaluateGroup(&g, ctx)
+		return evaluateGroup(&g, ctx, opts)
 	}
 	var c Condition
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return false
 	}
-	return EvaluateCondition(&c, ctx)
+	return EvaluateCondition(&c, ctx, opts)
 }
 
 // isConditionGroup mirrors the TS `isConditionGroup` predicate:
@@ -71,10 +79,14 @@ func isConditionGroup(raw json.RawMessage) bool {
 // condition types (device/browser/platform/language/cookie/query_param)
 // always evaluate to false because the agent runs server-side; matches
 // the TS "isBrowser" gate behaviour for non-browser environments.
-func EvaluateCondition(c *Condition, ctx EvalContext) bool {
+func EvaluateCondition(c *Condition, ctx EvalContext, opts AudienceOptions) bool {
 	switch c.Type {
 	case "CUSTOM_ATTRIBUTE":
 		return evalCustomAttribute(c, ctx)
+	case "CART_VALUE", "PRODUCTS_VIEWED", "PURCHASE_HISTORY":
+		return evaluateCommerceCondition(c, func(attribute string) json.RawMessage {
+			return ResolveAttribute(ctx, c.ContextKind, attribute)
+		}, opts.CurrencyExponent)
 	case "DEVICE", "BROWSER", "PLATFORM", "LANGUAGE", "COOKIE", "QUERY_PARAM":
 		// Server-side: no browser context available, mirror TS isBrowser==false branch.
 		return false
@@ -98,23 +110,28 @@ func evalCustomAttribute(c *Condition, ctx EvalContext) bool {
 	actualRaw := ResolveAttribute(ctx, c.ContextKind, c.Attribute)
 	expected := firstStringValue(c.Value)
 
+	// The alias spellings (is, is_not, does_not_contain, does_not_exist) are
+	// what the dashboard's audience builder writes for the device and browser
+	// families, and they reach CUSTOM_ATTRIBUTE conditions too. Before the
+	// agent handled them, an audience saved with "is" matched nobody here
+	// while every SDK matched it.
 	switch c.Operator {
 	case "exists":
 		return actualRaw != nil && !isJSONNull(actualRaw)
-	case "not_exists":
+	case "not_exists", "does_not_exist":
 		return actualRaw == nil || isJSONNull(actualRaw)
 	}
 
 	actual := rawToString(actualRaw)
 
 	switch c.Operator {
-	case "equals":
+	case "equals", "is":
 		return actual == expected
-	case "not_equals":
+	case "not_equals", "is_not":
 		return actual != expected
 	case "contains":
 		return strings.Contains(strings.ToLower(actual), strings.ToLower(expected))
-	case "not_contains":
+	case "not_contains", "does_not_contain":
 		return !strings.Contains(strings.ToLower(actual), strings.ToLower(expected))
 	case "starts_with":
 		return strings.HasPrefix(strings.ToLower(actual), strings.ToLower(expected))

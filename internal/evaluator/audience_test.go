@@ -39,7 +39,7 @@ func TestEvaluateConditionEquals(t *testing.T) {
 		Operator:  "equals",
 		Value:     mustMarshal(t, "pro"),
 	}
-	if !EvaluateCondition(c, ctx) {
+	if !EvaluateCondition(c, ctx, AudienceOptions{}) {
 		t.Fatal("expected equals(pro)=pro to match")
 	}
 }
@@ -52,7 +52,7 @@ func TestEvaluateConditionInList(t *testing.T) {
 		Operator:  "in_list",
 		Value:     mustMarshal(t, []string{"pro", "team"}),
 	}
-	if !EvaluateCondition(c, ctx) {
+	if !EvaluateCondition(c, ctx, AudienceOptions{}) {
 		t.Fatal("expected in_list to match")
 	}
 }
@@ -65,7 +65,7 @@ func TestEvaluateConditionNotExists(t *testing.T) {
 		Operator:  "not_exists",
 		Value:     mustMarshal(t, ""),
 	}
-	if !EvaluateCondition(c, ctx) {
+	if !EvaluateCondition(c, ctx, AudienceOptions{}) {
 		t.Fatal("expected not_exists for missing attribute")
 	}
 }
@@ -77,7 +77,7 @@ func TestEvaluateConditionBrowserAlwaysFalse(t *testing.T) {
 		Operator: "equals",
 		Value:    mustMarshal(t, "desktop"),
 	}
-	if EvaluateCondition(c, ctx) {
+	if EvaluateCondition(c, ctx, AudienceOptions{}) {
 		t.Fatal("browser-only condition must evaluate false in agent")
 	}
 }
@@ -98,7 +98,7 @@ func TestEvaluateAudienceAndOr(t *testing.T) {
 			},
 		},
 	}
-	if !EvaluateAudience(a, ctx) {
+	if !EvaluateAudience(a, ctx, AudienceOptions{}) {
 		t.Fatal("AND audience should match")
 	}
 }
