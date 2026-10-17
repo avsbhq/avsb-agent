@@ -30,7 +30,7 @@ const conformanceRegenerateHint = "run `npm run generate` then `npm run vendor` 
 // The corpus sizes today. A drop means fixtures went missing; a rise means
 // the corpus grew and these numbers should be raised with it.
 const (
-	minConformanceCases   = 81
+	minConformanceCases   = 115
 	allocationEvaluations = 1200
 )
 

@@ -9,6 +9,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avsbhq/avsb-agent/internal/evaluator"
+	"github.com/avsbhq/avsb-agent/internal/store"
 )
 
 // Config holds every runtime knob for the agent process.
@@ -34,6 +37,11 @@ type Config struct {
 	LogLevel string
 	// Version is reported on /v1/config.
 	Version string
+	// BanditModelsFile is the optional seed file of learned bandit models
+	// (AVSB_BANDIT_MODELS_FILE): a JSON object mapping each bandit key to
+	// its model. BanditModels holds what it contained, already validated.
+	BanditModelsFile string
+	BanditModels     map[string]evaluator.BanditModel
 }
 
 // FromEnv constructs a Config from process environment variables.
@@ -81,6 +89,18 @@ func FromEnv() (*Config, error) {
 	// TLS is opt-in but both halves must agree.
 	if (c.TLSCert == "") != (c.TLSKey == "") {
 		return nil, errors.New("AVSB_TLS_CERT and AVSB_TLS_KEY must both be set or both unset")
+	}
+
+	// A seed file that cannot be read or holds an invalid model stops the
+	// start: serving cold-start decisions while the operator believes the
+	// models loaded would be a silent failure.
+	if path := strings.TrimSpace(os.Getenv("AVSB_BANDIT_MODELS_FILE")); path != "" {
+		models, err := store.LoadBanditModelsFile(path)
+		if err != nil {
+			return nil, errors.New("AVSB_BANDIT_MODELS_FILE: " + err.Error())
+		}
+		c.BanditModelsFile = path
+		c.BanditModels = models
 	}
 
 	return c, nil

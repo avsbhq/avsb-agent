@@ -9,9 +9,9 @@ import (
 
 // SaveRequest is the body for POST /v1/save.
 type SaveRequest struct {
-	UserID     string                       `json:"userId"`
-	FlagKey    string                       `json:"flagKey"`
-	Assignment *evaluator.StickyAssignment  `json:"assignment"`
+	UserID     string                      `json:"userId"`
+	FlagKey    string                      `json:"flagKey"`
+	Assignment *evaluator.StickyAssignment `json:"assignment"`
 }
 
 // Save returns the handler for POST /v1/save, a sticky-bucket write.

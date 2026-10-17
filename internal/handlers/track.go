@@ -13,8 +13,8 @@ import (
 
 // TrackRequest is the body for POST /v1/track.
 type TrackRequest struct {
-	EventKey string                  `json:"eventKey"`
-	Payload  evaluator.TrackPayload  `json:"payload"`
+	EventKey string                 `json:"eventKey"`
+	Payload  evaluator.TrackPayload `json:"payload"`
 }
 
 // HTTPClient is the minimal interface the track handler needs. Mocked

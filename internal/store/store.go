@@ -1,6 +1,7 @@
-// Package store holds the agent's in-memory state: runtime overrides
-// and sticky assignments. Lives in the process; intentionally not
-// persisted because the gateway is a stateless sidecar.
+// Package store holds the agent's in-memory state: runtime overrides,
+// sticky assignments and learned bandit models (banditmodels.go). Lives in
+// the process; intentionally not persisted because the gateway is a
+// stateless sidecar.
 package store
 
 import (
@@ -12,9 +13,10 @@ import (
 // Store is the agent-local state container.
 type Store struct {
 	mu               sync.RWMutex
-	userOverrides    map[string]map[string]string // userId → flagKey → variationKey
-	globalOverrides  map[string]string            // flagKey → variationKey
+	userOverrides    map[string]map[string]string                     // userId → flagKey → variationKey
+	globalOverrides  map[string]string                                // flagKey → variationKey
 	stickyAssignment map[string]map[string]evaluator.StickyAssignment // userId → flagKey → assignment
+	banditModels     *BanditModelStore                                // banditKey → learned model, own lock
 }
 
 // New returns an empty Store.
@@ -23,7 +25,14 @@ func New() *Store {
 		userOverrides:    map[string]map[string]string{},
 		globalOverrides:  map[string]string{},
 		stickyAssignment: map[string]map[string]evaluator.StickyAssignment{},
+		banditModels:     NewBanditModelStore(nil),
 	}
+}
+
+// BanditModels returns the store's learned bandit models. A Store built
+// without New has none, and the evaluator then serves cold-start decisions.
+func (s *Store) BanditModels() *BanditModelStore {
+	return s.banditModels
 }
 
 // SetUserOverride pins a (userId, flagKey) pair to a variation.

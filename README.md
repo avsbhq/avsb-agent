@@ -56,7 +56,7 @@ docker build \
 
 ## Configuration
 
-Every setting is an environment variable. The agent refuses to start when one is malformed: a port outside 1 to 65535, an unknown log level, a polling interval that is not a positive whole number, or only one half of the TLS pair.
+Every setting is an environment variable. The agent refuses to start when one is malformed: a port outside 1 to 65535, an unknown log level, a polling interval that is not a positive whole number, only one half of the TLS pair, or a bandit models file that cannot be read or holds an invalid model.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
@@ -68,6 +68,7 @@ Every setting is an environment variable. The agent refuses to start when one is
 | `AVSB_TLS_CERT` | no | empty | Path to TLS certificate (PEM). Set alongside `AVSB_TLS_KEY` for in-process TLS. |
 | `AVSB_TLS_KEY` | no | empty | Path to TLS private key (PEM). |
 | `AVSB_LOG_LEVEL` | no | `info` | One of `debug`, `info`, `warn`, `error`. |
+| `AVSB_BANDIT_MODELS_FILE` | no | empty | Path to a JSON file of learned bandit models to load at start. See [Bandit models](#put-v1banditsbanditkeymodel). |
 
 ---
 
@@ -105,7 +106,7 @@ Response:
 }
 ```
 
-The agent answers the same value, source and rule id as every A vs B SDK for the same datafile and context. Its test suite replays the shared conformance corpus (`internal/evaluator/testdata`, refreshed with `npm run vendor` in `packages/avsb-conformance`) to keep it that way. That covers commerce audience conditions (cart value, viewed products, purchase history), the `is` / `is_not` / `does_not_contain` / `does_not_exist` operator spellings, holdouts, and bandit rules. The agent holds no trained bandit models, so a bandit rule serves the same deterministic cold-start action an SDK serves without a model store.
+The agent answers the same value, source and rule id as every A vs B SDK for the same datafile and context. Its test suite replays the shared conformance corpus (`internal/evaluator/testdata`, refreshed with `npm run vendor` in `packages/avsb-conformance`) to keep it that way. That covers commerce audience conditions (cart value, viewed products, purchase history), the `is` / `is_not` / `does_not_contain` / `does_not_exist` operator spellings, the version operators (`semver_eq`, `semver_neq`, `semver_gt`, `semver_gte`, `semver_lt`, `semver_lte`), holdouts, and bandit rules. A bandit with a learned model in the agent (see [Bandit models](#put-v1banditsbanditkeymodel)) is decided by that model, exactly as an SDK decides with a model store; a bandit without one serves the same deterministic cold-start action an SDK serves without a model store.
 
 Multi-context evaluation:
 
@@ -192,6 +193,48 @@ curl -X POST http://localhost:8080/v1/save \
 ```
 
 The built-in store is in-memory. Drop in a durable backend by configuring the agent to proxy `/v1/lookup` and `/v1/save` to your Redis or DynamoDB instance.
+
+### `PUT /v1/bandits/{banditKey}/model`
+
+A bandit learns from its results, and what it has learned is not in the datafile. Until it has a model, the agent serves every bandit's cold-start action (the lowest action id). Push a trained model, from your training job or a sidecar, and the agent decides that bandit with it from the next request on:
+
+```bash
+curl -X PUT http://localhost:8080/v1/bandits/homepage-hero/model \
+  -H "X-Avsb-Sdk-Key: $AVSB_SDK_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "version": "2026-10-17",
+    "algorithm": "thompson-sampling",
+    "perAction": {
+      "hero-a": { "mean": 0.031, "variance": 0.0009, "samples": 4120 },
+      "hero-b": { "mean": 0.044, "variance": 0.0011, "samples": 3980 }
+    },
+    "contextualModels": {
+      "device=mobile": {
+        "hero-a": { "mean": 0.052, "variance": 0.0014, "samples": 1900 }
+      }
+    }
+  }'
+```
+
+- `{banditKey}` is the bandit's key from the datafile; for a bandit configured on the rule itself, it is the rule id. Percent-encode a key that holds a reserved character, such as `/` as `%2F`.
+- `version` is required, and the decision's `reasons` name it. `perAction` holds each action's reward mean, variance and number of samples; an action with no entry counts as unseen. `algorithm` is optional and only a label: the bandit's configuration in the datafile decides which algorithm runs.
+- `contextualModels` is optional, for a bandit whose actions declare context attributes: statistics per group of visitors, keyed by those attribute names in alphabetical order as `name=value` pairs joined by `;` (for example `device=mobile;plan=pro`), the same key every A vs B SDK builds. A visitor whose group has no entry is decided by `perAction`.
+- It is the same JSON shape as the Go SDK's `core.BanditModel`, so a model trained for an SDK loads unchanged.
+- The answer is `{"accepted": true}`. A body that is not valid JSON, or has a field the model does not have, is `400 invalid_body`; a model that cannot be served (no version, a negative variance or sample count) is `400 bandit_model_invalid`, with a `detail` that says what to fix. The body is limited to 1 MiB.
+
+`GET /v1/bandits/{banditKey}/model` returns `{"banditKey": "...", "model": {...}}`, or `404 bandit_model_not_found`. `DELETE` on the same path drops the model, and the bandit goes back to its cold-start action.
+
+Models live in memory, like overrides: each agent holds its own, so push a model to every instance, and a restart keeps only the models in `AVSB_BANDIT_MODELS_FILE`. To start with models already loaded, point that variable at a JSON object mapping bandit keys to models:
+
+```json
+{
+  "homepage-hero": { "version": "2026-10-17", "perAction": { "hero-a": { "mean": 0.031, "variance": 0.0009, "samples": 4120 } } },
+  "pricing-banner": { "version": "2026-10-12", "perAction": {} }
+}
+```
+
+The agent checks the whole file before it starts and refuses to start if any model is invalid, so a typo cannot leave a bandit on its cold-start action without anyone noticing. The file is limited to 16 MiB.
 
 ### `GET /v1/config`
 

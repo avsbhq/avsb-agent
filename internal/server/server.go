@@ -38,10 +38,18 @@ type HTTPClient interface {
 
 // Build returns a configured *http.Server. The returned server is not
 // started; the caller is responsible for ListenAndServe (or the TLS
-// equivalent).
+// equivalent). It also seeds comp.Store (from store.New) with the learned
+// bandit models config.FromEnv read from AVSB_BANDIT_MODELS_FILE, so they
+// are in place before the first request.
 func Build(cfg *config.Config, comp Components, outbound HTTPClient) *http.Server {
 	mux := http.NewServeMux()
 	d := handlers.Deps{Logger: comp.Logger}
+
+	banditModels := comp.Store.BanditModels()
+	banditModels.Seed(cfg.BanditModels)
+	if n := len(cfg.BanditModels); n > 0 && comp.Logger != nil {
+		comp.Logger.Info("bandit models loaded", "count", n, "file", cfg.BanditModelsFile)
+	}
 
 	// Unprotected endpoints — orchestration probes and metrics.
 	mux.Handle("/healthz", healthz(comp.Cache))
@@ -58,6 +66,7 @@ func Build(cfg *config.Config, comp Components, outbound HTTPClient) *http.Serve
 	protected.Handle("/v1/config", handlers.Config(comp.Cache, cfg.Version, SDKWireVersion, d))
 	protected.Handle("/v1/datafile", handlers.Datafile(comp.Cache, d))
 	protected.Handle("/v1/notifications/event-stream", handlers.Notifications(comp.Hub, d))
+	protected.Handle(handlers.BanditModelPathPrefix, handlers.BanditModel(banditModels, d))
 
 	mux.Handle("/v1/", auth.Middleware(cfg.SDKKey, protected))
 

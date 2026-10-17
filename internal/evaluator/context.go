@@ -8,9 +8,9 @@ import (
 // reservedContextKeys mirrors the TS set of keys excluded from attribute
 // lookup so we never collapse identity fields into targeting attributes.
 var reservedContextKeys = map[string]struct{}{
-	"kind": {},
-	"key":  {},
-	"name": {},
+	"kind":  {},
+	"key":   {},
+	"name":  {},
 	"_meta": {},
 }
 

@@ -23,6 +23,9 @@ type EvaluateOptions struct {
 	// OnExposure receives an ExposureEvent when an ab_test rule
 	// allocates a user to a variation. Optional.
 	OnExposure func(ExposureEvent)
+	// BanditModels supplies learned bandit models (FD-38). Nil, or no model
+	// for a bandit, means the cold-start model, exactly as before.
+	BanditModels BanditModelSource
 }
 
 // Evaluate computes the flag decision for one (flag, context) pair.
@@ -229,7 +232,8 @@ func Evaluate(
 				addReason("rule %q skipped (bandit rule resolves to no bandit config)", rule.ID)
 				continue
 			}
-			action, err := selectBanditAction(bandit.Key, bandit.Config, ctx)
+			perAction, modelReason := learnedBanditStats(opts.BanditModels, bandit.Key, bandit.Config, ctx)
+			action, err := selectBanditAction(bandit.Key, bandit.Config, ctx, perAction)
 			if err != nil {
 				addReason("rule %q skipped (bandit %q could not select an action: %s)", rule.ID, bandit.Key, err.Error())
 				continue
@@ -253,6 +257,9 @@ func Evaluate(
 						"actionId":  action.ID,
 					},
 				})
+			}
+			if modelReason != "" {
+				addReason("%s", modelReason)
 			}
 			addReason("rule %q matched (bandit %q), served action %q into variation %q", rule.ID, bandit.Key, action.ID, banditVar.Key)
 			rt := "bandit"

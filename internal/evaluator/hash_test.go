@@ -15,7 +15,7 @@ func referenceMurmur(key string, seed uint32) uint32 {
 	n := len(units)
 	full := n - (n % 4)
 	for i := 0; i < full; i += 4 {
-		k := uint32(units[i]&0xff)
+		k := uint32(units[i] & 0xff)
 		k |= uint32(units[i+1]&0xff) << 8
 		k |= uint32(units[i+2]&0xff) << 16
 		k |= uint32(units[i+3]&0xff) << 24
@@ -57,10 +57,10 @@ func referenceMurmur(key string, seed uint32) uint32 {
 // means a Go ↔ TS bucket mismatch for that input.
 func TestMurmurHash3KnownVectors(t *testing.T) {
 	inputs := []string{
-		"",                          // pure finalization mix
-		"hello",                     // 5 bytes, tail branch with 1 leftover
-		"user_42flag-checkout-v2",   // 23 bytes, body + tail
-		"organization.key=acme",     // 21 bytes
+		"",                        // pure finalization mix
+		"hello",                   // 5 bytes, tail branch with 1 leftover
+		"user_42flag-checkout-v2", // 23 bytes, body + tail
+		"organization.key=acme",   // 21 bytes
 	}
 	for _, in := range inputs {
 		got := MurmurHash3(in, 0)

@@ -10,14 +10,16 @@ import (
 // Bandit rules (FU-43).
 //
 // Port of packages/avsb-core/src/bandits.ts, following
-// packages/avsb-go/core/bandits.go and bandit_algorithms.go. The agent holds no
-// learned bandit models, so it always evaluates against the deterministic
-// cold-start model (zero observations for every action). That is exactly the
-// fallback every SDK uses when no model store is supplied, and it is what the
-// conformance corpus locks: the same datafile and context serve the same
-// action through the agent as through any SDK. Before this file the agent had
-// no case for bandit rules at all, so a configured bandit fell through to the
-// flag's default.
+// packages/avsb-go/core/bandits.go and bandit_algorithms.go. A bandit with a
+// learned model in EvaluateOptions.BanditModels (the agent's model store, FD-38,
+// see banditmodel.go) is evaluated against that model. A bandit with none is
+// evaluated against the deterministic cold-start model (zero observations for
+// every action), exactly as before the store existed. That is the fallback
+// every SDK uses when no model is supplied, and it is what the conformance
+// corpus locks: the same datafile and context serve the same action through
+// the agent as through any SDK. Before this file the agent had no case for
+// bandit rules at all, so a configured bandit fell through to the flag's
+// default.
 //
 // Determinism: every stochastic step is seeded from MurmurHash3, and ties
 // break alphabetically on action id. That is why an untrained bandit serves
@@ -30,14 +32,6 @@ const (
 	// declares none. A declared 0 is a real value (exploration off).
 	defaultExplorationRate = 0.1
 )
-
-// banditActionStats holds the reward statistics for one arm. The cold-start
-// model has none, so every arm reads the defaults from statsFor.
-type banditActionStats struct {
-	Mean     float64
-	Variance float64
-	Samples  int
-}
 
 // resolvedBandit is a bandit rule's config and the key it is named by.
 type resolvedBandit struct {
@@ -64,15 +58,20 @@ func resolveRuleBandit(rule *Rule, df *Datafile) *resolvedBandit {
 }
 
 // selectBanditAction picks an action for the context with the configured
-// algorithm against the cold-start model.
-func selectBanditAction(banditKey string, config BanditConfig, ctx EvalContext) (BanditAction, error) {
+// algorithm against perAction: a learned model's statistics (perActionStats),
+// or nil for the cold-start model, where every arm reads statsFor's defaults.
+func selectBanditAction(
+	banditKey string,
+	config BanditConfig,
+	ctx EvalContext,
+	perAction map[string]BanditActionStats,
+) (BanditAction, error) {
 	if len(config.Actions) == 0 {
 		return BanditAction{}, errors.New("actions list is empty")
 	}
 	// Seeded from the bandit key and the context's bucketing key, matching
 	// the reference exactly.
 	hashBucket := MurmurHash3(banditKey+":"+BucketingKey(ctx, "user"), 0) % banditMaxBucket
-	perAction := map[string]banditActionStats{}
 	sorted := sortedBanditActions(config.Actions)
 
 	switch config.Algorithm {
@@ -99,11 +98,11 @@ func sortedBanditActions(actions []BanditAction) []BanditAction {
 
 // statsFor defaults an unseen arm to zero mean, zero samples and variance 1,
 // so Thompson sampling still has a defined scale.
-func statsFor(perAction map[string]banditActionStats, actionID string) banditActionStats {
+func statsFor(perAction map[string]BanditActionStats, actionID string) BanditActionStats {
 	if s, ok := perAction[actionID]; ok {
 		return s
 	}
-	return banditActionStats{Mean: 0, Variance: 1, Samples: 0}
+	return BanditActionStats{Mean: 0, Variance: 1, Samples: 0}
 }
 
 // uniformFromSeed derives a uniform sample in (0,1] from a seed. The +1 keeps
@@ -121,7 +120,7 @@ func seededGaussian(seed uint32) float64 {
 }
 
 func epsilonGreedy(
-	perAction map[string]banditActionStats,
+	perAction map[string]BanditActionStats,
 	sorted []BanditAction,
 	hashBucket uint32,
 	explorationRate *float64,
@@ -146,7 +145,7 @@ func epsilonGreedy(
 }
 
 func thompsonSample(
-	perAction map[string]banditActionStats,
+	perAction map[string]BanditActionStats,
 	sorted []BanditAction,
 	hashBucket uint32,
 ) BanditAction {
@@ -168,7 +167,7 @@ func thompsonSample(
 	return best
 }
 
-func ucb1(perAction map[string]banditActionStats, sorted []BanditAction) BanditAction {
+func ucb1(perAction map[string]BanditActionStats, sorted []BanditAction) BanditAction {
 	// Cold start: sample every arm at least once, lowest id first.
 	for _, action := range sorted {
 		if statsFor(perAction, action.ID).Samples == 0 {
